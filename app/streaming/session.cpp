@@ -1563,7 +1563,7 @@ void Session::updateAudioMute()
 void Session::updateStreamControls()
 {
 #ifdef Q_OS_DARWIN
-    MacStreamControls::update(m_InputHandler->isViewOnly(), m_AudioMuted.load(), m_AudioMutedByUser);
+    MacStreamControls::update(m_InputHandler->isViewOnly(), m_AudioMuted.load());
 #endif
 }
 
@@ -1903,7 +1903,7 @@ void Session::exec()
     m_InputHandler->setWindow(m_Window);
 
 #ifdef Q_OS_DARWIN
-    MacStreamControls::show(SDL_GetWindowID(m_Window), SDL_CODE_TOGGLE_VIEW_ONLY, SDL_CODE_TOGGLE_AUDIO_MUTE);
+    MacStreamControls::show(m_Window, SDL_CODE_TOGGLE_VIEW_ONLY, SDL_CODE_TOGGLE_AUDIO_MUTE);
     updateStreamControls();
 #endif
 

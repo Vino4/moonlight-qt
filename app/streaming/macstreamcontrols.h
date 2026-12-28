@@ -4,8 +4,8 @@
 
 namespace MacStreamControls {
 
-void show(Uint32 windowId, int viewOnlyEventCode, int audioMuteEventCode);
-void update(bool viewOnly, bool audioMuted, bool manuallyMuted);
+void show(SDL_Window* streamWindow, int viewOnlyEventCode, int audioMuteEventCode);
+void update(bool viewOnly, bool audioMuted);
 void hide();
 
 }
