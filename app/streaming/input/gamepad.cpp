@@ -52,6 +52,38 @@ SdlInputHandler::findStateForGamepad(SDL_JoystickID id)
     return nullptr;
 }
 
+void SdlInputHandler::releaseGamepadInput()
+{
+    for (auto& state : m_GamepadState) {
+        if (!state.controller) {
+            continue;
+        }
+
+        if (state.mouseEmulationTimer != 0) {
+            SDL_RemoveTimer(state.mouseEmulationTimer);
+            state.mouseEmulationTimer = 0;
+            Session::get()->notifyMouseEmulationMode(false);
+        }
+
+        state.buttons = 0;
+        state.lsX = state.lsY = state.rsX = state.rsY = 0;
+        state.lt = state.rt = 0;
+        state.lastStartDownTime = SDL_GetTicks();
+        state.emulatedClickpadButtonDown = false;
+        LiSendMultiControllerEvent(state.index, m_GamepadMask, 0, 0, 0, 0, 0, 0, 0);
+
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+        if (LiGetHostFeatureFlags() & LI_FF_CONTROLLER_TOUCH_EVENTS) {
+            const int touchpads = SDL_GameControllerGetNumTouchpads(state.controller);
+            for (int touchpad = 0; touchpad < touchpads; touchpad++) {
+                LiSendControllerTouchEvent2(state.index, LI_TOUCH_EVENT_CANCEL_ALL,
+                                            touchpad, 0, 0.0f, 0.0f, 0.0f);
+            }
+        }
+#endif
+    }
+}
+
 void SdlInputHandler::sendGamepadState(GamepadState* state)
 {
     SDL_assert(m_GamepadMask == 0x1 || m_MultiController);
@@ -158,6 +190,12 @@ Uint32 SdlInputHandler::mouseEmulationTimerCallback(Uint32 interval, void *param
 {
     auto gamepad = reinterpret_cast<GamepadState*>(param);
 
+    auto input = gamepad->inputHandler;
+    QMutexLocker locker(&input->m_InputTimerMutex);
+    if (input->m_ViewOnly) {
+        return 0;
+    }
+
     int rawX;
     int rawY;
 
@@ -211,6 +249,10 @@ static void updateTriggerAxis(unsigned char& value, unsigned char newValue, bool
 
 void SdlInputHandler::handleControllerAxisEvent(SDL_ControllerAxisEvent* event)
 {
+    if (m_ViewOnly) {
+        return;
+    }
+
     SDL_JoystickID gameControllerId = event->which;
     GamepadState* state = findStateForGamepad(gameControllerId);
     if (state == NULL) {
@@ -276,6 +318,10 @@ void SdlInputHandler::handleControllerAxisEvent(SDL_ControllerAxisEvent* event)
 
 void SdlInputHandler::handleControllerButtonEvent(SDL_ControllerButtonEvent* event)
 {
+    if (m_ViewOnly) {
+        return;
+    }
+
     if (event->button >= SDL_arraysize(k_ButtonMap)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "No mapping for gamepad button: %u",
@@ -313,19 +359,19 @@ void SdlInputHandler::handleControllerButtonEvent(SDL_ControllerButtonEvent* eve
         }
         else if (state->mouseEmulationTimer != 0) {
             if (event->button == SDL_CONTROLLER_BUTTON_A) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
+                sendMouseButton(BUTTON_ACTION_PRESS, BUTTON_LEFT);
             }
             else if (event->button == SDL_CONTROLLER_BUTTON_B) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
+                sendMouseButton(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
             }
             else if (event->button == SDL_CONTROLLER_BUTTON_X) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_MIDDLE);
+                sendMouseButton(BUTTON_ACTION_PRESS, BUTTON_MIDDLE);
             }
             else if (event->button == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_X1);
+                sendMouseButton(BUTTON_ACTION_PRESS, BUTTON_X1);
             }
             else if (event->button == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_X2);
+                sendMouseButton(BUTTON_ACTION_PRESS, BUTTON_X2);
             }
             else if (event->button == SDL_CONTROLLER_BUTTON_DPAD_UP) {
                 LiSendScrollEvent(1);
@@ -342,10 +388,11 @@ void SdlInputHandler::handleControllerButtonEvent(SDL_ControllerButtonEvent* eve
         }
     }
     else {
+        const bool wasPressed = (state->buttons & k_ButtonMap[event->button]) != 0;
         state->buttons &= ~k_ButtonMap[event->button];
 
         if (event->button == SDL_CONTROLLER_BUTTON_START) {
-            if (SDL_GetTicks() - state->lastStartDownTime > MOUSE_EMULATION_LONG_PRESS_TIME) {
+            if (wasPressed && SDL_GetTicks() - state->lastStartDownTime > MOUSE_EMULATION_LONG_PRESS_TIME) {
                 if (state->mouseEmulationTimer != 0) {
                     SDL_RemoveTimer(state->mouseEmulationTimer);
                     state->mouseEmulationTimer = 0;
@@ -358,6 +405,7 @@ void SdlInputHandler::handleControllerButtonEvent(SDL_ControllerButtonEvent* eve
                     // Send the start button up event to the host, since we won't do it below
                     sendGamepadState(state);
 
+                    state->inputHandler = this;
                     state->mouseEmulationTimer = SDL_AddTimer(MOUSE_EMULATION_POLLING_INTERVAL, SdlInputHandler::mouseEmulationTimerCallback, state);
 
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -368,19 +416,19 @@ void SdlInputHandler::handleControllerButtonEvent(SDL_ControllerButtonEvent* eve
         }
         else if (state->mouseEmulationTimer != 0) {
             if (event->button == SDL_CONTROLLER_BUTTON_A) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+                sendMouseButton(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
             }
             else if (event->button == SDL_CONTROLLER_BUTTON_B) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+                sendMouseButton(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
             }
             else if (event->button == SDL_CONTROLLER_BUTTON_X) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_MIDDLE);
+                sendMouseButton(BUTTON_ACTION_RELEASE, BUTTON_MIDDLE);
             }
             else if (event->button == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_X1);
+                sendMouseButton(BUTTON_ACTION_RELEASE, BUTTON_X1);
             }
             else if (event->button == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_X2);
+                sendMouseButton(BUTTON_ACTION_RELEASE, BUTTON_X2);
             }
         }
     }
@@ -427,6 +475,10 @@ void SdlInputHandler::handleControllerButtonEvent(SDL_ControllerButtonEvent* eve
 
 void SdlInputHandler::handleControllerSensorEvent(SDL_ControllerSensorEvent* event)
 {
+    if (m_ViewOnly) {
+        return;
+    }
+
     GamepadState* state = findStateForGamepad(event->which);
     if (state == NULL) {
         return;
@@ -462,6 +514,10 @@ void SdlInputHandler::handleControllerSensorEvent(SDL_ControllerSensorEvent* eve
 
 void SdlInputHandler::handleControllerTouchpadEvent(SDL_ControllerTouchpadEvent* event)
 {
+    if (m_ViewOnly) {
+        return;
+    }
+
     GamepadState* state = findStateForGamepad(event->which);
     if (state == NULL) {
         return;
@@ -508,6 +564,10 @@ void SdlInputHandler::handleControllerDeviceEvent(SDL_ControllerDeviceEvent* eve
     GamepadState* state;
 
     if (event->type == SDL_CONTROLLERDEVICEADDED) {
+        if (m_ViewOnly) {
+            return;
+        }
+
         int i;
         const char* name;
         SDL_GameController* controller;
@@ -1040,30 +1100,17 @@ QString SdlInputHandler::getUnmappedGamepads()
     return ret;
 }
 
-int SdlInputHandler::getAttachedGamepadMask()
+void SdlInputHandler::attachControllers()
 {
-    int count;
-    int mask;
-
-    if (!m_MultiController) {
-        // Player 1 is always present in non-MC mode
-        return 0x1;
-    }
-
-    count = mask = 0;
-    int numJoysticks = SDL_NumJoysticks();
-    for (int i = 0; i < numJoysticks; i++) {
-        if (SDL_IsGameController(i)) {
-            char guidStr[33];
-            SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(i),
-                                      guidStr, sizeof(guidStr));
-
-            if (!m_IgnoreDeviceGuids.contains(guidStr, Qt::CaseInsensitive))
-            {
-                mask |= (1 << count++);
-            }
+    for (int index = 0; index < SDL_NumJoysticks(); index++) {
+        if (!SDL_IsGameController(index) ||
+                findStateForGamepad(SDL_JoystickGetDeviceInstanceID(index)) != nullptr) {
+            continue;
         }
-    }
 
-    return mask;
+        SDL_ControllerDeviceEvent event = {};
+        event.type = SDL_CONTROLLERDEVICEADDED;
+        event.which = index;
+        handleControllerDeviceEvent(&event);
+    }
 }

@@ -7,6 +7,10 @@
 #include "SDL_compat.h"
 #include "utils.h"
 
+#ifdef Q_OS_DARWIN
+#include "macstreamcontrols.h"
+#endif
+
 #ifdef HAVE_FFMPEG
 #include "video/ffmpeg.h"
 #endif
@@ -28,6 +32,8 @@
 #define SDL_CODE_GAMECONTROLLER_SET_MOTION_EVENT_STATE 103
 #define SDL_CODE_GAMECONTROLLER_SET_CONTROLLER_LED 104
 #define SDL_CODE_GAMECONTROLLER_SET_ADAPTIVE_TRIGGERS 105
+#define SDL_CODE_TOGGLE_VIEW_ONLY 106
+#define SDL_CODE_TOGGLE_AUDIO_MUTE 107
 
 #include <openssl/rand.h>
 
@@ -572,7 +578,6 @@ Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *prefere
       m_Window(nullptr),
       m_VideoDecoder(nullptr),
       m_DecoderLock(SDL_CreateMutex()),
-      m_AudioMuted(false),
       m_QtWindow(nullptr),
       m_UnexpectedTermination(true), // Failure prior to streaming is unexpected
       m_InputHandler(nullptr),
@@ -1543,6 +1548,25 @@ void Session::toggleFullscreen()
     m_InputHandler->updatePointerRegionLock();
 }
 
+void Session::toggleAudioMute()
+{
+    m_AudioMutedByUser = !m_AudioMutedByUser;
+    updateAudioMute();
+}
+
+void Session::updateAudioMute()
+{
+    m_AudioMuted.store(m_AudioMutedByUser || m_AudioMutedOnFocusLoss);
+    updateStreamControls();
+}
+
+void Session::updateStreamControls()
+{
+#ifdef Q_OS_DARWIN
+    MacStreamControls::update(m_InputHandler->isViewOnly(), m_AudioMuted.load(), m_AudioMutedByUser);
+#endif
+}
+
 void Session::notifyMouseEmulationMode(bool enabled)
 {
     m_MouseEmulationRefCount += enabled ? 1 : -1;
@@ -1616,7 +1640,7 @@ bool Session::startConnectionAsync()
                       m_App.id, &m_StreamConfig,
                       enableGameOptimizations,
                       m_Preferences->playAudioOnHost,
-                      m_InputHandler->getAttachedGamepadMask(),
+                      0, // Streams start view-only, so advertise no local controllers.
                       !m_Preferences->multiController,
                       rtspSessionUrl);
     } catch (const GfeHttpResponseException& e) {
@@ -1878,6 +1902,11 @@ void Session::exec()
 
     m_InputHandler->setWindow(m_Window);
 
+#ifdef Q_OS_DARWIN
+    MacStreamControls::show(SDL_GetWindowID(m_Window), SDL_CODE_TOGGLE_VIEW_ONLY, SDL_CODE_TOGGLE_AUDIO_MUTE);
+    updateStreamControls();
+#endif
+
     QSvgRenderer svgIconRenderer(QString(":/res/moonlight.svg"));
     QImage svgImage(ICON_SIZE, ICON_SIZE, QImage::Format_RGBA8888);
     svgImage.fill(0);
@@ -2003,6 +2032,16 @@ void Session::exec()
 
         case SDL_USEREVENT:
             switch (event.user.code) {
+            case SDL_CODE_TOGGLE_VIEW_ONLY:
+                if (event.user.windowID == SDL_GetWindowID(m_Window)) {
+                    m_InputHandler->toggleViewOnly();
+                }
+                break;
+            case SDL_CODE_TOGGLE_AUDIO_MUTE:
+                if (event.user.windowID == SDL_GetWindowID(m_Window)) {
+                    toggleAudioMute();
+                }
+                break;
             case SDL_CODE_FRAME_READY:
                 if (m_VideoDecoder != nullptr) {
                     m_VideoDecoder->renderFrameOnMainThread();
@@ -2046,13 +2085,15 @@ void Session::exec()
             switch (event.window.event) {
             case SDL_WINDOWEVENT_FOCUS_LOST:
                 if (m_Preferences->muteOnFocusLoss) {
-                    m_AudioMuted = true;
+                    m_AudioMutedOnFocusLoss = true;
+                    updateAudioMute();
                 }
                 m_InputHandler->notifyFocusLost();
                 break;
             case SDL_WINDOWEVENT_FOCUS_GAINED:
                 if (m_Preferences->muteOnFocusLoss) {
-                    m_AudioMuted = false;
+                    m_AudioMutedOnFocusLoss = false;
+                    updateAudioMute();
                 }
                 m_InputHandler->notifyFocusGained();
                 break;
@@ -2308,6 +2349,10 @@ void Session::exec()
     }
 
 DispatchDeferredCleanup:
+#ifdef Q_OS_DARWIN
+    MacStreamControls::hide();
+#endif
+
     // Switch back to synchronous logging mode
     StreamUtils::exitAsyncLoggingMode();
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 #include <QSemaphore>
 #include <QQuickWindow>
 
@@ -167,6 +169,12 @@ private:
 
     void toggleFullscreen();
 
+    void toggleAudioMute();
+
+    void updateAudioMute();
+
+    void updateStreamControls();
+
     void notifyMouseEmulationMode(bool enabled);
 
     void updateOptimalWindowDisplayMode();
@@ -255,7 +263,9 @@ private:
     IVideoDecoder* m_VideoDecoder;
     SDL_mutex* m_DecoderLock;
     bool m_AudioDisabled;
-    bool m_AudioMuted;
+    std::atomic_bool m_AudioMuted{false};
+    bool m_AudioMutedByUser = false;
+    bool m_AudioMutedOnFocusLoss = false;
     Uint32 m_FullScreenFlag;
     QQuickWindow* m_QtWindow;
     bool m_UnexpectedTermination;

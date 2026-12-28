@@ -24,7 +24,22 @@
 
 void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
 {
+    if (m_ViewOnly && combo != KeyComboToggleViewOnly && combo != KeyComboToggleAudioMute &&
+            combo != KeyComboQuit &&
+            combo != KeyComboToggleFullScreen && combo != KeyComboToggleStatsOverlay &&
+            combo != KeyComboToggleMinimize) {
+        return;
+    }
+
     switch (combo) {
+    case KeyComboToggleViewOnly:
+        toggleViewOnly();
+        break;
+
+    case KeyComboToggleAudioMute:
+        Session::get()->toggleAudioMute();
+        break;
+
     case KeyComboQuit:
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Detected quit key combo");
@@ -195,6 +210,10 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
         return;
     }
 
+    if (event->state == SDL_RELEASED && m_LocalToggleKeysDown.remove(event->keysym.scancode)) {
+        return;
+    }
+
     // Check for our special key combos
     if ((event->state == SDL_PRESSED) &&
             (event->keysym.mod & KMOD_CTRL) &&
@@ -211,19 +230,30 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
         // where the SDLK for one shortcut collides with
         // the scancode of another.
 
+        auto handleShortcut = [this, event](KeyCombo combo) {
+            if (combo == KeyComboToggleViewOnly || combo == KeyComboToggleAudioMute) {
+                m_LocalToggleKeysDown.insert(event->keysym.scancode);
+            }
+            performSpecialKeyCombo(combo);
+        };
+
         for (int i = 0; i < KeyComboMax; i++) {
             if (m_SpecialKeyCombos[i].enabled && event->keysym.sym == m_SpecialKeyCombos[i].keyCode) {
-                performSpecialKeyCombo(m_SpecialKeyCombos[i].keyCombo);
+                handleShortcut(m_SpecialKeyCombos[i].keyCombo);
                 return;
             }
         }
 
         for (int i = 0; i < KeyComboMax; i++) {
             if (m_SpecialKeyCombos[i].enabled && event->keysym.scancode == m_SpecialKeyCombos[i].scanCode) {
-                performSpecialKeyCombo(m_SpecialKeyCombos[i].keyCombo);
+                handleShortcut(m_SpecialKeyCombos[i].keyCombo);
                 return;
             }
         }
+    }
+
+    if (m_ViewOnly) {
+        return;
     }
 
     // Set modifier flags

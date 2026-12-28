@@ -4,6 +4,17 @@
 #include "SDL_compat.h"
 #include "streaming/streamutils.h"
 
+void SdlInputHandler::sendMouseButton(char action, char button)
+{
+    LiSendMouseButtonEvent(action, button);
+    if (action == BUTTON_ACTION_PRESS) {
+        m_MouseButtonsDown.fetch_or(1U << button);
+    }
+    else {
+        m_MouseButtonsDown.fetch_and(~(1U << button));
+    }
+}
+
 void SdlInputHandler::notifyMouseLeave()
 {
     if (m_NeedsManualCaptureOnLeave) {
@@ -30,8 +41,7 @@ void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
 {
     int button;
 
-    if (event->which == SDL_TOUCH_MOUSEID) {
-        // Ignore synthetic mouse events
+    if (m_ViewOnly || event->which == SDL_TOUCH_MOUSEID) {
         return;
     }
     else if (!isCaptureActive()) {
@@ -84,7 +94,7 @@ void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
             button = BUTTON_RIGHT;
     }
 
-    LiSendMouseButtonEvent(event->state == SDL_PRESSED ?
+    sendMouseButton(event->state == SDL_PRESSED ?
                                BUTTON_ACTION_PRESS :
                                BUTTON_ACTION_RELEASE,
                            button);

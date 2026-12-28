@@ -14,21 +14,38 @@
 // How far the finger can move before it cancels a drag or tap
 #define DEAD_ZONE_DELTA 0.01f
 
-Uint32 SdlInputHandler::releaseLeftButtonTimerCallback(Uint32, void*)
+Uint32 SdlInputHandler::releaseLeftButtonTimerCallback(Uint32, void* param)
 {
-    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+    auto input = static_cast<SdlInputHandler*>(param);
+    QMutexLocker locker(&input->m_InputTimerMutex);
+    if (input->m_ViewOnly) {
+        return 0;
+    }
+
+    input->sendMouseButton(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
     return 0;
 }
 
-Uint32 SdlInputHandler::releaseRightButtonTimerCallback(Uint32, void*)
+Uint32 SdlInputHandler::releaseRightButtonTimerCallback(Uint32, void* param)
 {
-    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+    auto input = static_cast<SdlInputHandler*>(param);
+    QMutexLocker locker(&input->m_InputTimerMutex);
+    if (input->m_ViewOnly) {
+        return 0;
+    }
+
+    input->sendMouseButton(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
     return 0;
 }
 
 Uint32 SdlInputHandler::dragTimerCallback(Uint32, void *param)
 {
     auto me = reinterpret_cast<SdlInputHandler*>(param);
+
+    QMutexLocker locker(&me->m_InputTimerMutex);
+    if (me->m_ViewOnly) {
+        return 0;
+    }
 
     // Check how many fingers are down now to decide
     // which button to hold down
@@ -39,7 +56,7 @@ Uint32 SdlInputHandler::dragTimerCallback(Uint32, void *param)
         me->m_DragButton = BUTTON_LEFT;
     }
 
-    LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, me->m_DragButton);
+    me->sendMouseButton(BUTTON_ACTION_PRESS, me->m_DragButton);
 
     return 0;
 }
@@ -133,7 +150,7 @@ void SdlInputHandler::handleRelativeFingerEvent(SDL_TouchFingerEvent* event)
 
         // Release any drag
         if (m_DragButton != 0) {
-            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, m_DragButton);
+            sendMouseButton(BUTTON_ACTION_RELEASE, m_DragButton);
             m_DragButton = 0;
         }
         // 2 finger tap
@@ -143,24 +160,24 @@ void SdlInputHandler::handleRelativeFingerEvent(SDL_TouchFingerEvent* event)
             m_TouchDownEvent[0].timestamp = 0;
 
             // Press down the right mouse button
-            LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
+            sendMouseButton(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
 
             // Queue a timer to release it in 100 ms
             SDL_RemoveTimer(m_RightButtonReleaseTimer);
             m_RightButtonReleaseTimer = SDL_AddTimer(TAP_BUTTON_RELEASE_DELAY,
                                                      releaseRightButtonTimerCallback,
-                                                     nullptr);
+                                                     this);
         }
         // 1 finger tap
         else if (event->timestamp - m_TouchDownEvent[0].timestamp < 250) {
             // Press down the left mouse button
-            LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
+            sendMouseButton(BUTTON_ACTION_PRESS, BUTTON_LEFT);
 
             // Queue a timer to release it in 100 ms
             SDL_RemoveTimer(m_LeftButtonReleaseTimer);
             m_LeftButtonReleaseTimer = SDL_AddTimer(TAP_BUTTON_RELEASE_DELAY,
                                                     releaseLeftButtonTimerCallback,
-                                                    nullptr);
+                                                    this);
         }
     }
 

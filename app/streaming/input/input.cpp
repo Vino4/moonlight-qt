@@ -135,6 +135,16 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     m_SpecialKeyCombos[KeyComboToggleKeyboardGrab].scanCode = SDL_SCANCODE_K;
     m_SpecialKeyCombos[KeyComboToggleKeyboardGrab].enabled = WMUtils::isRunningDesktopEnvironment();
 
+    m_SpecialKeyCombos[KeyComboToggleViewOnly].keyCombo = KeyComboToggleViewOnly;
+    m_SpecialKeyCombos[KeyComboToggleViewOnly].keyCode = SDLK_w;
+    m_SpecialKeyCombos[KeyComboToggleViewOnly].scanCode = SDL_SCANCODE_W;
+    m_SpecialKeyCombos[KeyComboToggleViewOnly].enabled = true;
+
+    m_SpecialKeyCombos[KeyComboToggleAudioMute].keyCombo = KeyComboToggleAudioMute;
+    m_SpecialKeyCombos[KeyComboToggleAudioMute].keyCode = SDLK_a;
+    m_SpecialKeyCombos[KeyComboToggleAudioMute].scanCode = SDL_SCANCODE_A;
+    m_SpecialKeyCombos[KeyComboToggleAudioMute].enabled = true;
+
     m_OldIgnoreDevices = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES);
     m_OldIgnoreDevicesExcept = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT);
 
@@ -205,10 +215,8 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     }
 #endif
 
-    // Initialize the gamepad mask with currently attached gamepads to avoid
-    // causing gamepads to unexpectedly disappear and reappear on the host
-    // during stream startup as we detect currently attached gamepads one at a time.
-    m_GamepadMask = getAttachedGamepadMask();
+    // Controllers are announced when control is first enabled.
+    m_GamepadMask = m_MultiController ? 0 : 1;
 
     SDL_zero(m_GamepadState);
     SDL_zero(m_LastTouchDownEvent);
@@ -268,6 +276,8 @@ SdlInputHandler::~SdlInputHandler()
 void SdlInputHandler::setWindow(SDL_Window *window)
 {
     m_Window = window;
+    m_OriginalWindowTitle = QString::fromUtf8(SDL_GetWindowTitle(m_Window));
+    SDL_SetWindowTitle(m_Window, (m_OriginalWindowTitle + " (View only)").toUtf8().constData());
 }
 
 void SdlInputHandler::notifyFocusLost()
@@ -352,6 +362,10 @@ bool SdlInputHandler::isSystemKeyCaptureActive()
 
 void SdlInputHandler::setCaptureActive(bool active)
 {
+    if (active && m_ViewOnly) {
+        return;
+    }
+
     if (active) {
         // If we're in relative mode, try to activate SDL's relative mouse mode
         if (m_AbsoluteMouseMode || SDL_SetRelativeMouseMode(SDL_TRUE) < 0) {
@@ -404,8 +418,70 @@ void SdlInputHandler::setCaptureActive(bool active)
     updateKeyboardGrabState();
 }
 
+bool SdlInputHandler::isViewOnly() const
+{
+    return m_ViewOnly;
+}
+
+void SdlInputHandler::toggleViewOnly()
+{
+    {
+        // Wait for any timer-based input already in progress before releasing held input.
+        QMutexLocker locker(&m_InputTimerMutex);
+        m_ViewOnly = !m_ViewOnly;
+    }
+
+    Session::get()->updateStreamControls();
+    if (!m_ViewOnly) {
+        SDL_SetWindowTitle(m_Window, m_OriginalWindowTitle.toUtf8().constData());
+        attachControllers();
+        if (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_INPUT_FOCUS) {
+            setCaptureActive(true);
+        }
+        return;
+    }
+
+    setCaptureActive(false);
+    SDL_CaptureMouse(SDL_FALSE);
+    m_MouseWasInVideoRegion = false;
+    m_PendingMouseButtonsAllUpOnVideoRegionLeave = false;
+
+    raiseAllKeys();
+    releaseGamepadInput();
+
+    for (SDL_TimerID timer : {m_LongPressTimer, m_LeftButtonReleaseTimer,
+                              m_RightButtonReleaseTimer, m_DragTimer}) {
+        SDL_RemoveTimer(timer);
+    }
+    m_LongPressTimer = m_LeftButtonReleaseTimer = m_RightButtonReleaseTimer = m_DragTimer = 0;
+    m_DragButton = 0;
+    m_NumFingersDown = 0;
+    SDL_zero(m_TouchDownEvent);
+    SDL_zero(m_LastTouchDownEvent);
+    SDL_zero(m_LastTouchUpEvent);
+
+    if (m_DisabledTouchFeedback && (LiGetHostFeatureFlags() & LI_FF_PEN_TOUCH_EVENTS)) {
+        LiSendTouchEvent(LI_TOUCH_EVENT_CANCEL_ALL, 0, 0.f, 0.f, 0.f, 0.f, 0.f, LI_ROT_UNKNOWN);
+        LiSendPenEvent(LI_TOUCH_EVENT_CANCEL_ALL, LI_TOOL_TYPE_UNKNOWN, 0,
+                       0.f, 0.f, 0.f, 0.f, 0.f, LI_ROT_UNKNOWN, LI_TILT_UNKNOWN);
+    }
+
+    const auto buttonsDown = m_MouseButtonsDown.exchange(0);
+    for (char button = BUTTON_LEFT; button <= BUTTON_X2; button++) {
+        if (buttonsDown & (1U << button)) {
+            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, button);
+        }
+    }
+
+    SDL_SetWindowTitle(m_Window, (m_OriginalWindowTitle + " (View only)").toUtf8().constData());
+}
+
 void SdlInputHandler::handleTouchFingerEvent(SDL_TouchFingerEvent* event)
 {
+    if (m_ViewOnly) {
+        return;
+    }
+
 #if SDL_VERSION_ATLEAST(2, 0, 10)
     if (SDL_GetTouchDeviceType(event->touchId) != SDL_TOUCH_DEVICE_DIRECT) {
         // Ignore anything that isn't a touchscreen. We may get callbacks

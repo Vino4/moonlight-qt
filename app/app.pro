@@ -407,6 +407,9 @@ win32:!winrt {
 macx {
     message(VideoToolbox renderer selected)
 
+    SOURCES += streaming/macstreamcontrols.mm
+    HEADERS += streaming/macstreamcontrols.h
+
     SOURCES += \
         streaming/video/ffmpeg-renderers/vt_base.mm \
         streaming/video/ffmpeg-renderers/vt_avsamplelayer.mm \

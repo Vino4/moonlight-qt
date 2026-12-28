@@ -5,6 +5,12 @@
 
 #include "SDL_compat.h"
 
+#include <QMutex>
+
+#include <atomic>
+
+class SdlInputHandler;
+
 struct GamepadState {
     SDL_GameController* controller;
     SDL_JoystickID jsId;
@@ -16,6 +22,7 @@ struct GamepadState {
     int hapticEffectId;
 #endif
 
+    SdlInputHandler* inputHandler;
     SDL_TimerID mouseEmulationTimer;
     uint32_t lastStartDownTime;
 
@@ -130,7 +137,9 @@ public:
 
     void handleTouchFingerEvent(SDL_TouchFingerEvent* event);
 
-    int getAttachedGamepadMask();
+    bool isViewOnly() const;
+
+    void toggleViewOnly();
 
     void raiseAllKeys();
 
@@ -168,6 +177,8 @@ private:
         KeyComboTogglePointerRegionLock,
         KeyComboQuitAndExit,
         KeyComboToggleKeyboardGrab,
+        KeyComboToggleViewOnly,
+        KeyComboToggleAudioMute,
         KeyComboMax
     };
 
@@ -187,6 +198,15 @@ private:
     void handleRelativeFingerEvent(SDL_TouchFingerEvent* event);
 
     void performSpecialKeyCombo(KeyCombo combo);
+    void attachControllers();
+    void sendMouseButton(char action, char button);
+    void releaseGamepadInput();
+
+    bool m_ViewOnly = true;
+    QMutex m_InputTimerMutex;
+    std::atomic_uint m_MouseButtonsDown{0};
+    QSet<SDL_Scancode> m_LocalToggleKeysDown;
+    QString m_OriginalWindowTitle;
 
     static
     Uint32 longPressTimerCallback(Uint32 interval, void* param);
